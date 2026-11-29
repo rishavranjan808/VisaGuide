@@ -21,6 +21,49 @@ MODEL = "openai/gpt-oss-120b"
 
 
 # =====================================================
+# CORE GOV.UK VISA PAGES (FALLBACK / SUPPLEMENT)
+# =====================================================
+
+CORE_UKVI_PAGES = [
+    {
+        "title": "Graduate visa",
+        "url": "https://www.gov.uk/graduate-visa",
+        "description": "Official GOV.UK guidance for the Graduate visa route.",
+    },
+    {
+        "title": "Skilled Worker visa",
+        "url": "https://www.gov.uk/skilled-worker-visa",
+        "description": "Official GOV.UK guidance for the Skilled Worker visa route.",
+    },
+    {
+        "title": "Health and Care Worker visa",
+        "url": "https://www.gov.uk/health-care-worker-visa",
+        "description": "Official GOV.UK guidance for the Health and Care Worker visa route.",
+    },
+    {
+        "title": "Student visa",
+        "url": "https://www.gov.uk/student-visa",
+        "description": "Official GOV.UK guidance for the Student visa route (including switching/extending).",
+    },
+    {
+        "title": "Innovator Founder visa",
+        "url": "https://www.gov.uk/innovator-founder-visa",
+        "description": "Official GOV.UK guidance for the Innovator Founder visa route.",
+    },
+    {
+        "title": "Global Talent visa",
+        "url": "https://www.gov.uk/global-talent",
+        "description": "Official GOV.UK guidance for the Global Talent visa route.",
+    },
+    {
+        "title": "Visas and immigration",
+        "url": "https://www.gov.uk/browse/visas-immigration",
+        "description": "Official GOV.UK browse index for visas and immigration.",
+    },
+]
+
+
+# =====================================================
 # UKVI CHATBOT - GOV.UK SEARCH
 # =====================================================
 
@@ -30,17 +73,34 @@ def search_govuk(query):
 
     url = "https://www.gov.uk/api/search.json"
 
-    params = {"q": query, "count": 5, "fields": ["title", "link", "description"]}
-
     headers = {"User-Agent": "VisaGuideAI/1.0"}
+
+    # Search within https://www.gov.uk/browse/visas-immigration first
+    params = {
+        "q": query,
+        "filter_mainstream_browse_pages": "visas-immigration",
+        "count": 5,
+        "fields": ["title", "link", "description"],
+    }
 
     response = requests.get(url, params=params, headers=headers, timeout=20)
 
     response.raise_for_status()
 
-    data = response.json()
+    results = response.json().get("results", [])
 
-    return data.get("results", [])
+    # Fallback to UKVI organisation documents if browse filter returns nothing
+    if not results:
+        params.pop("filter_mainstream_browse_pages")
+        params["filter_organisations"] = "uk-visas-and-immigration"
+
+        response = requests.get(url, params=params, headers=headers, timeout=20)
+
+        response.raise_for_status()
+
+        results = response.json().get("results", [])
+
+    return results
 
 
 # ---------- Function to Extract GOV.UK Page Content ----------
@@ -71,7 +131,7 @@ def extract_page_content(page_url):
 
     page_text = main_content.get_text(separator="\n", strip=True)
 
-    return page_text[:7000]
+    return page_text[:5000]
 
 
 # ---------- Function to Retrieve Relevant UKVI Information ----------
@@ -80,6 +140,7 @@ def get_ukvi_information(query):
     search_results = search_govuk(query)
 
     documents = []
+    seen_urls = set()
 
     for result in search_results[:5]:
         title = result.get("title", "GOV.UK document")
@@ -95,6 +156,9 @@ def get_ukvi_information(query):
         if urlparse(page_url).netloc not in ["www.gov.uk", "gov.uk"]:
             continue
 
+        if page_url in seen_urls:
+            continue
+
         try:
             page_content = extract_page_content(page_url)
 
@@ -107,9 +171,51 @@ def get_ukvi_information(query):
                         "content": page_content,
                     }
                 )
+                seen_urls.add(page_url)
 
         except requests.RequestException:
             continue
+
+    # Supplement with core GOV.UK visa pages when search results are sparse
+    # or when the query asks about post-study / degree / switching options
+    lower_q = query.lower()
+    needs_core_routes = len(documents) < 3 or any(
+        term in lower_q
+        for term in [
+            "master",
+            "degree",
+            "graduate",
+            "post-study",
+            "after study",
+            "after studies",
+            "switch",
+            "switching",
+        ]
+    )
+
+    if needs_core_routes:
+        for core_doc in CORE_UKVI_PAGES:
+            if len(documents) >= 6:
+                break
+
+            core_url = core_doc["url"]
+            if core_url in seen_urls:
+                continue
+
+            try:
+                page_content = extract_page_content(core_url)
+                if page_content.strip():
+                    documents.append(
+                        {
+                            "title": core_doc["title"],
+                            "url": core_url,
+                            "description": core_doc["description"],
+                            "content": page_content,
+                        }
+                    )
+                    seen_urls.add(core_url)
+            except requests.RequestException:
+                continue
 
     return documents
 
@@ -293,16 +399,16 @@ with st.sidebar:
     st.subheader("Topics you can explore")
 
     st.markdown("""
-    - Graduate visa
-    - Skilled Worker visa
-    - Student visa
-    - Family and Spouse visa
-    - Innovator Founder visa
-    - Global Talent visa
-    - Self-sponsorship
-    - Sponsor licences
-    - Indefinite Leave to Remain
-    - British citizenship
+- Graduate visa
+- Skilled Worker visa
+- Student visa
+- Family and Spouse visa
+- Innovator Founder visa
+- Global Talent visa
+- Self-sponsorship
+- Sponsor licences
+- Indefinite Leave to Remain
+- British citizenship
     """)
 
     st.markdown("---")
